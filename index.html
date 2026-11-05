@@ -293,6 +293,26 @@ h1{font-size:46px;font-weight:800;letter-spacing:2px;
 .fp-reply-body{flex:1;min-width:0}
 .fp-reply-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px}
 .fp-reply-content{font-size:14px;color:var(--ink-800);line-height:1.7;white-space:pre-wrap;word-break:break-word}
+/* ===== 媒体贴（闭馆音乐试听） ===== */
+.media-wrap{margin:4px 0}
+.media-item{border:1px solid rgba(178,58,99,.22);border-radius:6px;background:rgba(255,255,255,.75);margin:0 0 7px;overflow:hidden;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+.media-head{display:flex;align-items:center;gap:7px;padding:7px 10px;flex-wrap:wrap}
+.media-no{font-weight:700;color:var(--pink-500);min-width:24px;font-size:13px;font-family:Consolas,monospace}
+.media-name{font-weight:600;color:var(--ink-900);font-size:14px;line-height:1.3}
+.media-artist{color:var(--ink-500);font-size:12px}
+.media-btns{margin-left:auto;display:flex;gap:5px;flex-shrink:0}
+.media-btns .btn{font-size:12px;padding:3px 9px}
+.media-player{display:none;padding:0 10px 8px}
+.media-player.open{display:block}
+.media-player iframe{width:100%;border:0;border-radius:4px;display:block}
+.media-16x9{position:relative;width:100%;padding-top:56.25%;height:0;overflow:hidden;border-radius:4px;background:#000}
+.media-16x9 iframe{position:absolute;top:0;left:0;width:100%;height:100%}
+.media-lyric{display:none;margin:0 10px 9px;max-height:280px;overflow:auto;font-size:12.5px;line-height:1.62;padding:8px 10px;background:rgba(246,238,242,.65);border-radius:4px;border-left:2px solid rgba(178,58,99,.35)}
+.media-lyric.open{display:block}
+.media-lyric .ly-line{margin:0 0 4px}
+.media-lyric .ly-orig{color:var(--ink-800)}
+.media-lyric .ly-tr{color:var(--ink-400);font-size:11.5px;margin-top:1px}
+.media-empty{color:var(--ink-400);font-size:12px}
 .fp-reply-img{max-width:100%;max-height:300px;border-radius:6px;cursor:zoom-in;margin-top:8px}
 .fp-reply-foot{display:flex;align-items:center;gap:12px;margin-top:8px;font-size:12px;color:var(--ink-400)}
 .fp-reply-actions{margin-left:auto;display:flex;gap:8px}
@@ -902,6 +922,17 @@ html[data-mode="mobile"] .hero{padding:22px 14px 16px}
       <div id="postImgPreview" style="display:none;margin-top:8px;position:relative">
         <img id="postImgPreviewImg" alt="预览" style="max-width:200px;max-height:150px;border-radius:6px">
         <button class="x" style="position:absolute;top:-8px;right:-8px" onclick="removePostImg()">×</button>
+      </div>
+    </div>
+    <div class="post-field" id="postMediaRow" style="display:none">
+      <div class="post-author-row" style="margin-top:0">
+        <label style="margin:0;display:flex;align-items:center;gap:6px;cursor:pointer">
+          <input type="checkbox" id="postIsMedia" onchange="onPostMediaToggle()"> 🎵 媒体贴（试听列表，仅站长可用）
+        </label>
+      </div>
+      <div class="sub" id="postMediaHint" style="display:none;margin-top:6px;line-height:1.7;font-size:12px">
+        每行一首，格式：<code>编号|歌名|歌手|平台:音源ID</code><br>
+        例：<code>01|所以|罗大佑|bi:BV155NL62ENz</code>　（bi=B站，ne=网易云）
       </div>
     </div>
     <div class="post-field" id="postLotteryRow" style="display:none">
@@ -3972,7 +4003,7 @@ function renderForumPost(){
         <span class="comment-uid">UID ${author.uid != null ? author.uid : '?'}</span>
       </div>
       <div class="fp-floor-head">楼主 · 1楼</div>
-      <div class="fp-main-content">${escapeHtml(p.content) || '<i style="color:#999">[暂无内容]</i>'}</div>
+      <div class="fp-main-content">${isMediaContent(p.content) ? renderMediaList(p.content) : (escapeHtml(p.content) || '<i style="color:#999">[暂无内容]</i>')}</div>
       ${mainImg}
       <div class="fp-reply-foot"><span class="comment-time">${fmtTime(p.created_at)}</span></div>
     </div>`;
@@ -4492,6 +4523,91 @@ async function refreshLotteryData(){
     currentLotteryPrizeStatus = Array.isArray(pstatus.data) ? pstatus.data : [];
   }catch(e){}
 }
+// ===== 媒体贴（闭馆音乐试听）=====
+var MEDIA_LYRIC_CACHE = null;
+function loadMediaLyric(){
+  if(MEDIA_LYRIC_CACHE) return Promise.resolve(MEDIA_LYRIC_CACHE);
+  return fetch('assets/media_songs_final.json', {cache:'force-cache'})
+    .then(function(r){ if(!r.ok) throw new Error('HTTP '+r.status); return r.json(); })
+    .then(function(j){ MEDIA_LYRIC_CACHE = j; return j; });
+}
+function isMediaContent(c){ return /^\s*\[media\]/i.test(String(c||'')); }
+function parseMediaRows(content){
+  return String(content||'').split('\n').map(function(l){ return l.trim(); })
+    .filter(function(l){ return /^\d+\|/.test(l); })
+    .map(function(l){
+      var p = l.split('|');
+      return {no:(p[0]||'').trim(), name:(p[1]||'').trim(), artist:(p[2]||'').trim(), src:(p[3]||'').trim()};
+    });
+}
+function renderMediaList(content){
+  var rows = parseMediaRows(content);
+  if(!rows.length) return '<div class="media-empty">（媒体数据为空）</div>';
+  var html = rows.map(function(r){
+    var sp = (r.src||'').split(':');
+    var plat = sp[0]||'', sid = sp.slice(1).join(':');
+    return '<div class="media-item" data-no="'+escapeHtml(r.no)+'" data-plat="'+escapeHtml(plat)+'" data-sid="'+escapeHtml(sid)+'">'
+      + '<div class="media-head">'
+      + '<span class="media-no">'+escapeHtml(String(r.no).length<2 ? ('0'+r.no) : r.no)+'</span>'
+      + '<span class="media-name">'+escapeHtml(r.name)+'</span>'
+      + '<span class="media-artist">'+escapeHtml(r.artist)+'</span>'
+      + '<span class="media-btns">'
+      + '<button class="btn btn-ghost btn-small" onclick="toggleMediaPlayer(this)">▶ 播放</button>'
+      + '<button class="btn btn-ghost btn-small" onclick="toggleMediaLyric(this)">歌词</button>'
+      + '</span></div>'
+      + '<div class="media-player"></div>'
+      + '<div class="media-lyric"></div>'
+      + '</div>';
+  }).join('');
+  return '<div class="media-wrap">'+html+'</div>';
+}
+function toggleMediaPlayer(btn){
+  var item = btn.closest('.media-item');
+  var holder = item.querySelector('.media-player');
+  var plat = item.dataset.plat, sid = item.dataset.sid;
+  if(holder.classList.contains('open')){
+    holder.classList.remove('open'); btn.textContent = '▶ 播放'; return;
+  }
+  holder.classList.add('open'); btn.textContent = '▶ 收起';
+  if(!holder.dataset.loaded){
+    holder.dataset.loaded = '1';
+    if(plat === 'bi'){
+      holder.innerHTML = '<div class="media-16x9"><iframe src="//player.bilibili.com/player.html?bvid='
+        + encodeURIComponent(sid) + '&autoplay=0&danmaku=0&high_quality=1" scrolling="no" frameborder="0" allowfullscreen></iframe></div>';
+    }else if(plat === 'ne'){
+      holder.innerHTML = '<iframe src="//music.163.com/outchain/player?type=2&id='
+        + encodeURIComponent(sid) + '&auto=0&height=66" width="100%" height="66" frameborder="0"></iframe>';
+    }else{
+      holder.innerHTML = '<div class="media-empty">未知音源类型：'+escapeHtml(plat)+'</div>';
+    }
+  }
+}
+function toggleMediaLyric(btn){
+  var item = btn.closest('.media-item');
+  var box = item.querySelector('.media-lyric');
+  var no = item.dataset.no;
+  if(box.classList.contains('open')){
+    box.classList.remove('open'); btn.textContent = '歌词'; return;
+  }
+  box.classList.add('open'); btn.textContent = '收起';
+  if(box.dataset.loaded) return;
+  box.dataset.loaded = '1';
+  box.innerHTML = '<span class="media-empty">歌词加载中…</span>';
+  loadMediaLyric().then(function(data){
+    var rec = null;
+    for(var i=0;i<data.length;i++){ if(String(data[i].no) === String(no)){ rec = data[i]; break; } }
+    if(!rec || !rec.lines || !rec.lines.length){
+      box.innerHTML = '<span class="media-empty">纯音乐，无歌词</span>'; return;
+    }
+    box.innerHTML = rec.lines.map(function(p){
+      var o = escapeHtml(p[0] || '');
+      var t = p[1] ? '<div class="ly-tr">'+escapeHtml(p[1])+'</div>' : '';
+      return '<div class="ly-line"><div class="ly-orig">'+o+'</div>'+t+'</div>';
+    }).join('');
+  }).catch(function(e){
+    box.innerHTML = '<span class="media-empty">歌词加载失败：'+escapeHtml(e.message||'')+'</span>';
+  });
+}
 function renderForumReply(r, post){
   const author = r.author || {};
   const name = escapeHtml(author.nickname || author.username || '神秘用户');
@@ -4519,7 +4635,7 @@ function renderForumReply(r, post){
         <span style="font-weight:600;color:var(--ink-800)">${name}</span>${role}${uid}
         <span class="comment-floor">${r.floor}楼</span>
       </div>
-      <div class="fp-reply-content">${escapeHtml(r.content)}</div>
+      <div class="fp-reply-content">${parseMediaRows(r.content).length ? renderMediaList(r.content) : escapeHtml(r.content)}</div>
       ${img}
       <div class="fp-reply-foot">
         <span class="comment-time">${fmtTime(r.created_at)}</span>
@@ -4569,6 +4685,11 @@ function showPostModal(){
   document.getElementById('postError').textContent = '';
   // 抽奖：仅站长/管理员可发起
   document.getElementById('postLotteryRow').style.display = isAdmin ? '' : 'none';
+  // 媒体贴：仅站长/管理员可发起
+  document.getElementById('postMediaRow').style.display = isAdmin ? '' : 'none';
+  document.getElementById('postIsMedia').checked = false;
+  document.getElementById('postMediaHint').style.display = 'none';
+  document.getElementById('postContent').maxLength = 2000;
   const ltCk = document.getElementById('postIsLottery');
   ltCk.checked = false;
   document.getElementById('postLotteryConfig').style.display = 'none';
@@ -4586,6 +4707,17 @@ function showPostModal(){
   addLotteryPrize(); // 默认一个空奖项行
   removePostImg();
   document.getElementById('postModal').classList.add('show');
+}
+function onPostMediaToggle(){
+  const on = document.getElementById('postIsMedia').checked;
+  document.getElementById('postMediaHint').style.display = on ? '' : 'none';
+  const ta = document.getElementById('postContent');
+  ta.maxLength = on ? 12000 : 2000;
+  ta.placeholder = on
+    ? '每行一首：编号|歌名|歌手|平台:音源ID\n例：01|所以|罗大佑|bi:BV155NL62ENz'
+    : '写下你想说的话喵...';
+  if(on) document.getElementById('postIsLottery').checked = false;
+  document.getElementById('postLotteryConfig').style.display = 'none';
 }
 function onPostLotteryToggle(){
   const on = document.getElementById('postIsLottery').checked;
@@ -4698,7 +4830,19 @@ async function submitPost(){
   const btn = document.getElementById('postSubmitBtn');
   const err = document.getElementById('postError');
   const title = document.getElementById('postTitle').value.trim();
-  const content = document.getElementById('postContent').value.trim();
+  const contentRaw = document.getElementById('postContent').value.trim();
+  const isMedia = document.getElementById('postIsMedia') && document.getElementById('postIsMedia').checked;
+  let content = contentRaw;
+  if(isMedia){
+    if(document.getElementById('postIsLottery') && document.getElementById('postIsLottery').checked){
+      err.textContent = '媒体贴不能同时设为抽奖贴喵'; return;
+    }
+    const mrows = parseMediaRows(contentRaw);
+    if(!mrows.length){
+      err.textContent = '媒体贴至少要有一行有效数据喵（格式：编号|歌名|歌手|平台:ID）'; return;
+    }
+    content = '[media]\n' + mrows.map(function(r){ return r.no+'|'+r.name+'|'+r.artist+'|'+r.src; }).join('\n');
+  }
   if(!title){ err.textContent = '请填写标题喵'; return; }
   if(!content){ err.textContent = '请填写正文喵'; return; }
   // 发帖统一为普通帖，公告/置顶/精华均可发布后在详情页通过按钮独立设置
