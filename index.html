@@ -4595,7 +4595,8 @@ function toggleMediaLyric(btn){
   box.innerHTML = '<span class="media-empty">歌词加载中…</span>';
   loadMediaLyric().then(function(data){
     var rec = null;
-    for(var i=0;i<data.length;i++){ if(String(data[i].no) === String(no)){ rec = data[i]; break; } }
+    var target = parseInt(no, 10);
+    for(var i=0;i<data.length;i++){ if(parseInt(data[i].no, 10) === target){ rec = data[i]; break; } }
     if(!rec || !rec.lines || !rec.lines.length){
       box.innerHTML = '<span class="media-empty">纯音乐，无歌词</span>'; return;
     }
