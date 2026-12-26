@@ -3692,6 +3692,7 @@ let currentLotteryPrizeStatus = []; // 奖品分配明细（仅发帖人/站长�
 // 领奖数据（独立于抽奖：免登录、浏览器本地 device_id 防君子）
 let currentClaim = null;          // 当前帖子的领奖活动
 let currentClaimState = null;     // 本设备的领取状态（由 RPC claim_get_state 返回）
+let currentClaimEntries = [];     // 公开领取公示（claim_get_entries）
 let claimBusy = false;            // 防止连点重复领
 
 // ===== 公告横幅（首页顶端，三栏位） =====
@@ -3903,6 +3904,7 @@ async function openForumPost(id, silent){
   currentLotteryWinners = [];
   currentClaim = null;
   currentClaimState = null;
+  currentClaimEntries = [];
   currentLotteryDisplayWinners = [];
   currentLotteryBans = [];
   currentLotteryPrizeStatus = [];
@@ -4390,6 +4392,8 @@ async function refreshClaimState(){
       p_device_id: getClaimDeviceId()
     });
     if(!error && data) currentClaimState = data;
+    const ent = await supabaseClient.rpc('claim_get_entries', { p_post_id: currentForumPost.id });
+    if(!ent.error && Array.isArray(ent.data)) currentClaimEntries = ent.data;
   }catch(e){}
 }
 
@@ -4437,6 +4441,19 @@ function renderClaimCard(p){
   }
 
   const deadlineText = c.deadline ? ('截止 ' + new Date(c.deadline).toLocaleString('zh-CN')) : '领完为止';
+  const claimersHtml = currentClaimEntries.length ? `<div class="lottery-participants" style="background:rgba(255,247,232,.6);border-color:rgba(230,160,60,.35)">
+    <div class="lottery-participants-head">
+      <b>📋 领取公示</b>
+      <span style="font-size:12px;color:var(--ink-400)">共 ${currentClaimEntries.length} 次领取</span>
+    </div>
+    <div class="lottery-winner-list">
+      ${currentClaimEntries.map(e => `<div class="lottery-winner-item">
+        <span class="lw-name">${escapeHtml(e.claimer || '访客')}</span>
+        <span class="lw-claimed">✓ 已领取</span>
+        <span class="lw-status">${e.created_at ? new Date(e.created_at).toLocaleString('zh-CN', {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}) : ''}</span>
+      </div>`).join('')}
+    </div>
+  </div>` : '';
 
   return `<div class="lottery-card">
     <h4>${statusBadge} 领奖活动 <span style="font-size:12px;color:var(--ink-400)">🎫 共 ${total} 份</span></h4>
@@ -4449,6 +4466,7 @@ function renderClaimCard(p){
     </div>
     <div class="lottery-actions">${actionHtml}</div>
     ${myCount > 0 ? `<div class="lottery-mycard">🎉 已领取 <b>${myCount}</b> 份${myCount >= maxPer ? '（已达本设备上限）' : `，还可再领 <b>${maxPer - myCount}</b> 次`}${codesHtml}</div>` : ''}
+    ${claimersHtml}
   </div>`;
 }
 
