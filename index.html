@@ -373,6 +373,8 @@ h1{font-size:46px;font-weight:800;letter-spacing:2px;
 .lottery-mycard b{color:#c47f16}
 .f-lottery-badge{font-size:11px;padding:1px 7px;border-radius:3px;flex-shrink:0;color:#fff;
   background:linear-gradient(180deg,#b78df5,#8b5cf6)}
+.f-claim-badge{font-size:11px;padding:1px 7px;border-radius:3px;flex-shrink:0;color:#fff;
+  background:linear-gradient(180deg,#f6ad55,#dd6b20)}
 .lottery-num{font-size:12px;color:var(--ink-400)}
 /* 参与者名单（仅楼主/站长/管理员可见） */
 .lottery-participants{margin-top:12px;padding:10px 12px;background:rgba(245,247,255,.7);border:1px solid rgba(120,120,220,.35);border-radius:8px}
@@ -3687,6 +3689,10 @@ let currentLotteryWinners = [];    // 当前帖子中奖记录（本人可见，
 let currentLotteryDisplayWinners = []; // 展示用中奖名单（RPC 脱敏/完整）
 let currentLotteryBans = [];       // 当前帖子禁抽名单（仅发帖人/站长可见）
 let currentLotteryPrizeStatus = []; // 奖品分配明细（仅发帖人/站长可见，用于回收未抽完的虚拟奖品）
+// 领奖数据（独立于抽奖：免登录、浏览器本地 device_id 防君子）
+let currentClaim = null;          // 当前帖子的领奖活动
+let currentClaimState = null;     // 本设备的领取状态（由 RPC claim_get_state 返回）
+let claimBusy = false;            // 防止连点重复领
 
 // ===== 公告横幅（首页顶端，三栏位） =====
 let noticeSlotPosts = { 1: null, 2: null, 3: null };
@@ -3748,7 +3754,7 @@ async function loadForum(reset){
     return;
   }
   list.innerHTML = `<div class="loading">加载中喵...</div>`;
-  const postSelect = 'id,title,content,image_url,author_id,post_type,is_pinned,is_essence,notice_slot,reply_count,last_reply_at,created_at,lottery:forum_lotteries(post_id,status,prizes,deadline,winner_count,claim_note,draw_mode,max_entries,entry_count,banned_count),author:profiles!forum_posts_author_id_fkey(id,nickname,username,uid,role,avatar_url)';
+  const postSelect = 'id,title,content,image_url,author_id,post_type,is_pinned,is_essence,notice_slot,reply_count,last_reply_at,created_at,lottery:forum_lotteries(post_id,status,prizes,deadline,winner_count,claim_note,draw_mode,max_entries,entry_count,banned_count),claim:forum_claim_campaigns(post_id,prize_name,total_count,claimed_count,max_per_device,deadline,claim_note,status),author:profiles!forum_posts_author_id_fkey(id,nickname,username,uid,role,avatar_url)';
   try{
     // 1) 置顶帖：始终固定在顶部，数量少一次全查（不受分页影响），但同样遵循当前筛选
     let pinQ = supabaseClient
@@ -3825,6 +3831,19 @@ function renderForumItem(p){
     + (isPinned ? '<span class="f-pin-badge f-pin-top" style="margin-left:4px">📌 置顶</span>' : '')
     + (p.notice_slot ? `<span class="f-pin-badge" style="margin-left:4px;background:linear-gradient(180deg,#7f9cf5,#5a67d8)" title="首页公告栏位">🔝 栏位${p.notice_slot}</span>` : '');
   const essence = p.is_essence ? '<span class="f-essence-badge" style="margin-left:4px">⭐ 精</span>' : '';
+  // 领奖徽标（claim 关联存在即视为领奖贴，与抽奖互斥）
+  let claimBadge = '';
+  let claimCountHtml = '';
+  const claimRow = Array.isArray(p.claim) ? p.claim[0] : p.claim;
+  if(claimRow && claimRow.post_id){
+    const cl = claimRow;
+    if(cl.status !== 'active'){
+      claimBadge = `<span class="f-claim-badge" style="background:linear-gradient(180deg,#9aa5b1,#6b7683)">🎁 领奖已结束</span>`;
+    } else {
+      claimBadge = `<span class="f-claim-badge" title="领奖贴">🎁 领奖</span>`;
+    }
+    claimCountHtml = `<span class="f-stat-reply" title="已领份数" style="color:#c47f16">🎁 ${cl.claimed_count || 0}/${cl.total_count || 0} 已领</span>`;
+  }
   // 抽奖徽标（lottery 关联存在即视为抽奖贴）
   let lotteryBadge = '';
   let lotteryCountHtml = '';
@@ -3845,7 +3864,7 @@ function renderForumItem(p){
   return `
   <div class="forum-item">
     <div class="f-item-main">
-      <div class="f-item-title" onclick="openForumPost('${p.id}')">${badge}${lotteryBadge}${essence} ${escapeHtml(p.title)}</div>
+      <div class="f-item-title" onclick="openForumPost('${p.id}')">${badge}${claimBadge}${lotteryBadge}${essence} ${escapeHtml(p.title)}</div>
       <div class="f-item-meta">
         <span class="f-author"><img src="${escapeHtml(author.avatar_url || DEFAULT_AVATAR)}" alt="" loading="lazy" onerror="this.onerror=null;this.src='${DEFAULT_AVATAR}'">${name}</span>
         <span>UID ${author.uid != null ? author.uid : '?'}</span>
@@ -3856,6 +3875,7 @@ function renderForumItem(p){
     <div class="f-item-stats">
       <span class="f-stat-reply">💬 ${p.reply_count || 0}</span>
       ${lotteryCountHtml}
+      ${claimCountHtml}
     </div>
   </div>`;
 }
@@ -3881,6 +3901,8 @@ async function openForumPost(id, silent){
   currentLottery = null;
   currentLotteryEntries = [];
   currentLotteryWinners = [];
+  currentClaim = null;
+  currentClaimState = null;
   currentLotteryDisplayWinners = [];
   currentLotteryBans = [];
   currentLotteryPrizeStatus = [];
@@ -3944,6 +3966,16 @@ async function openForumPost(id, silent){
       }
     }
   }catch(e){ /* 抽奖数据加载失败不阻塞帖子查看 */ }
+  // 加载领奖活动（与抽奖互斥；旧帖没有关联则为 null）
+  try{
+    const cl = await supabaseClient.from('forum_claim_campaigns')
+      .select('post_id,prize_name,total_count,claimed_count,max_per_device,claim_note,deadline,status')
+      .eq('post_id', id).maybeSingle();
+    if(!cl.error && cl.data){
+      currentClaim = cl.data;
+      await refreshClaimState();
+    }
+  }catch(e){ /* 领奖数据加载失败不阻塞帖子查看 */ }
   // 加载回帖
   const [r1, r2] = await Promise.all([
     supabaseClient.from('forum_replies')
@@ -4037,6 +4069,8 @@ function renderForumPost(){
     </div>`;
   // 抽奖卡片（若为抽奖贴）
   const lotteryHtml = currentLottery ? renderLotteryCard(p) : '';
+  // 领奖卡片（若为领奖贴；与抽奖互斥）
+  const claimHtml = currentClaim ? renderClaimCard(p) : '';
   // 公告栏位设置（仅公告帖 + 站长/管理员可见）：把公告指派到首页栏位 1/2/3
   let noticeSlotHtml = '';
   if(p.post_type === 'notice' && isOwner){
@@ -4060,6 +4094,7 @@ function renderForumPost(){
     ${noticeSlotHtml}
     ${lzHtml}
     ${lotteryHtml}
+    ${claimHtml}
     <div class="fp-floor-head">回帖楼层</div>
     ${repliesHtml}
     ${replyBox}`;
@@ -4321,6 +4356,150 @@ function renderLotteryCard(p){
     ${participantHtml}
     ${winnerHtml}
   </div>`;
+}
+
+
+// ============================================================
+// 领奖（免登录 · 防君子 · 每台设备每贴最多 max_per_device 次）
+// ============================================================
+function getClaimDeviceId(){
+  try{
+    let id = localStorage.getItem('taffy_claim_device_v1');
+    if(!id || !/^[A-Za-z0-9-]{8,80}$/.test(id)){
+      id = (window.crypto && crypto.randomUUID)
+        ? crypto.randomUUID()
+        : ('dev-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12));
+      localStorage.setItem('taffy_claim_device_v1', id);
+    }
+    return id;
+  }catch(e){
+    if(!window.__claimDeviceFallback){
+      window.__claimDeviceFallback = (window.crypto && crypto.randomUUID)
+        ? crypto.randomUUID()
+        : ('dev-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12));
+    }
+    return window.__claimDeviceFallback;
+  }
+}
+
+async function refreshClaimState(){
+  if(!currentClaim || !currentForumPost) return;
+  try{
+    const { data, error } = await supabaseClient.rpc('claim_get_state', {
+      p_post_id: currentForumPost.id,
+      p_device_id: getClaimDeviceId()
+    });
+    if(!error && data) currentClaimState = data;
+  }catch(e){}
+}
+
+function renderClaimCard(p){
+  const c = currentClaim;
+  const st = currentClaimState || {};
+  const myCount = Number(st.my_count || 0);
+  const maxPer = Number(c.max_per_device || 3);
+  const total = Number(c.total_count || 0);
+  const claimed = Number(st.claimed_count != null ? st.claimed_count : (c.claimed_count || 0));
+  const remain = Math.max(0, total - claimed);
+  const expired = c.deadline && new Date(c.deadline).getTime() < Date.now();
+  const active = c.status === 'active' && !expired && remain > 0;
+  const entries = Array.isArray(st.my_entries) ? st.my_entries : [];
+
+  let statusBadge = '';
+  if(c.status !== 'active'){
+    statusBadge = '<span class="f-pin-badge f-pin-top">已结束</span>';
+  } else if(expired){
+    statusBadge = '<span class="f-pin-badge f-pin-top">⏰ 已截止</span>';
+  } else if(remain <= 0){
+    statusBadge = '<span class="f-pin-badge" style="background:linear-gradient(180deg,#9aa5b1,#6b7683)">已领完</span>';
+  } else {
+    statusBadge = '<span class="f-claim-badge">🎁 领奖中</span>';
+  }
+
+  const codesHtml = entries.map((e, i) => `
+    <div class="lottery-code-box" style="margin-top:6px">🔑 兑换码 ${i + 1}：<b class="lottery-code" id="claimCode_${i}">${escapeHtml(e.code)}</b>
+      <button class="btn btn-ghost btn-small" onclick="copyClaimCode('claimCode_${i}')">📋 复制</button></div>`).join('');
+
+  let actionHtml = '';
+  if(!active){
+    if(myCount > 0 && remain > 0){
+      actionHtml = `<span class="lottery-num">活动已结束，你已领取 ${myCount} 份</span>`;
+    } else if(remain <= 0){
+      actionHtml = `<span class="lottery-num">奖品已经被领完啦喵</span>`;
+    } else {
+      actionHtml = `<span class="lottery-num">这个领奖已经结束啦喵</span>`;
+    }
+  } else if(myCount >= maxPer){
+    actionHtml = `<span class="lottery-num" style="color:var(--ok);font-weight:600">✓ 这台设备已经领满 ${maxPer} 次啦喵</span>`;
+  } else {
+    actionHtml = `<button class="btn" onclick="doClaim()">🎁 ${myCount > 0 ? '再领一次' : '立即领取'}</button>
+      <span style="font-size:12px;color:var(--ink-400)">免登录 · 本浏览器已领 ${myCount}/${maxPer} 次</span>`;
+  }
+
+  const deadlineText = c.deadline ? ('截止 ' + new Date(c.deadline).toLocaleString('zh-CN')) : '领完为止';
+
+  return `<div class="lottery-card">
+    <h4>${statusBadge} 领奖活动 <span style="font-size:12px;color:var(--ink-400)">🎫 共 ${total} 份</span></h4>
+    <div class="lottery-prizes">
+      <div class="lottery-prize-item"><span class="lp-tag lp-virtual">领奖</span><span><b>${escapeHtml(c.prize_name)}</b> × 1 份</span></div>
+    </div>
+    <div class="lottery-meta">
+      已领 <b>${claimed}</b> / 共 <b>${total}</b> 份 · 每台设备最多领 <b>${maxPer}</b> 次 · ${deadlineText}
+      ${c.claim_note ? `<br>🎁 ${escapeHtml(c.claim_note)}` : ''}
+    </div>
+    <div class="lottery-actions">${actionHtml}</div>
+    ${myCount > 0 ? `<div class="lottery-mycard">🎉 已领取 <b>${myCount}</b> 份${myCount >= maxPer ? '（已达本设备上限）' : `，还可再领 <b>${maxPer - myCount}</b> 次`}${codesHtml}</div>` : ''}
+  </div>`;
+}
+
+async function doClaim(){
+  if(claimBusy) return;
+  if(!currentClaim || !currentForumPost) return;
+  const st = currentClaimState || {};
+  const myCount = Number(st.my_count || 0);
+  const maxPer = Number(currentClaim.max_per_device || 3);
+  const total = Number(currentClaim.total_count || 0);
+  const claimed = Number(st.claimed_count != null ? st.claimed_count : (currentClaim.claimed_count || 0));
+  if(currentClaim.status !== 'active'){ alert('这个领奖已经结束啦喵'); return; }
+  if(currentClaim.deadline && new Date(currentClaim.deadline).getTime() < Date.now()){ alert('这个领奖已经截止啦喵'); return; }
+  if(claimed >= total){ alert('奖品已经领完啦喵'); return; }
+  if(myCount >= maxPer){ alert(`这台设备已经领满 ${maxPer} 次啦喵`); return; }
+  if(myCount > 0){
+    if(!confirm(`确定要重复领取吗喵？\n这台设备已领 ${myCount} 次，本贴最多领 ${maxPer} 次。`)) return;
+  }
+  claimBusy = true;
+  try{
+    const { data, error } = await supabaseClient.rpc('claim_item', {
+      p_post_id: currentForumPost.id,
+      p_device_id: getClaimDeviceId()
+    });
+    if(error){
+      alert(zhErr(error.message));
+      await refreshClaimState();
+      renderForumPost();
+      claimBusy = false;
+      return;
+    }
+    if(data && data.ok){
+      await refreshClaimState();
+      renderForumPost();
+      alert(data.repeated ? '🎉 重复领取成功！兑换码已展示在下方，可直接复制喵！' : '🎉 领取成功！兑换码已展示在下方，可直接复制喵！');
+    }
+  }catch(e){
+    alert('领取失败，请稍后再试喵');
+  }
+  claimBusy = false;
+}
+
+function copyClaimCode(elId){
+  const el = document.getElementById(elId);
+  if(!el) return;
+  const text = el.textContent.trim();
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(() => { alert('兑换码已复制喵！'); }).catch(() => fallbackCopy(text));
+  } else {
+    fallbackCopy(text);
+  }
 }
 
 // 参与抽奖
